@@ -2,7 +2,7 @@ import { callGenericPopup, POPUP_TYPE } from '../../../../popup.js';
 import { oai_settings, openai_settings, openai_setting_names } from '../../../../openai.js';
 import { simulate } from './simulate.js';
 import { applyPalette, themePalette } from './theme.js';
-import { findComments, pickedProfile, profiles, rememberProfile, translateTexts } from './translate.js';
+import { findComments, partUnits, pickedProfile, profiles, rememberProfile, resultSpans, sendTexts, translateTexts, unitParts } from './translate.js';
 import { clearMarks, markText, searchRow } from './find.js';
 
 export const FOLD_KEY = 'macrotrace-path-folded';
@@ -222,73 +222,47 @@ function renderCards(result, titleFor, tr, closed) {
     return box;
 }
 
-/** Output text of one part with marks where top-level macro results landed. */
-function renderPartText(p, titleOf) {
-    if (!p.doc) return esc(p.text);
-    const start = p.offset;
-    const end = p.offset + p.text.length;
-    const spans = p.doc.events
-        .filter(ev => ev.outStart != null && ev.n != null && ev.outEnd > ev.outStart && ev.outStart >= start && ev.outEnd <= end)
-        .sort((a, b) => a.outStart - b.outStart || a.outEnd - b.outEnd);
-    let html = '';
-    let cur = start;
-    for (const ev of spans) {
-        if (ev.outStart < cur) continue;
-        html += esc(p.doc.output.slice(cur, ev.outStart));
+/** Output text of one part with marks where top-level macro results landed; `tr` shows it translated. */
+function renderPartText(p, titleOf, tr) {
+    if (!p.doc && !tr) return esc(p.text);
+    const mark = (ev, text = p.doc.output.slice(ev.outStart, ev.outEnd)) => {
         const title = titleOf(ev);
         const attrs = `data-ev="${ev.n}"${title ? ` title="${esc(title)}"` : ''}`;
         // one mark per line, newlines outside, so blank lines don't get an empty box
-        html += p.doc.output.slice(ev.outStart, ev.outEnd).split(/(\n)/)
+        return text.split(/(\n)/)
             .map(piece => (piece === '\n' ? piece : piece ? `<mark class="mt-hit" ${attrs}>${esc(piece)}</mark>` : ''))
             .join('');
+    };
+    const units = tr ? partUnits(p) : null;
+    if (units) {
+        return units.map(u => esc(u.lead) + unitParts(u, tr)
+            .map(piece => (piece.ev ? mark(piece.ev, piece.text) : esc(piece.text)))
+            .join('') + esc(u.trail)).join('');
+    }
+    if (!p.doc) return esc(p.text);
+    let html = '';
+    let cur = p.offset;
+    for (const ev of resultSpans(p)) {
+        html += esc(p.doc.output.slice(cur, ev.outStart)) + mark(ev);
         cur = ev.outEnd;
     }
-    html += esc(p.doc.output.slice(cur, end));
+    html += esc(p.doc.output.slice(cur, p.offset + p.text.length));
     return html;
 }
 
-function renderPrompt(result, titleOf) {
+function renderPrompt(result, titleOf, tr) {
     const box = el('<div class="mt-msgs"></div>');
-    const msgs = result.messages;
-    const collapsed = new Set();
-    for (let i = 0; i < msgs.length;) {
-        let j = i;
-        while (j < msgs.length && msgs[j].kind === 'chat') j++;
-        if (j - i > 4) for (let k = i; k < j - 2; k++) collapsed.add(k);
-        i = Math.max(j, i + 1);
-    }
-
-    let fold = null;
-    msgs.forEach((m, i) => {
-        const node = el(`
+    for (const m of result.messages) {
+        box.append(el(`
             <div class="mt-msg mt-role-${esc(m.role)}${m.kind === 'wi' ? ' mt-wi' : ''}"${m.card ? ` data-card="${esc(m.card)}"` : ''}>
                 <div class="mt-msg-head">
                     <span class="mt-role">${esc(m.role)}</span>
                     ${m.label ? `<span class="mt-label">${esc(m.label)}</span>` : ''}
                     ${m.name ? `<span class="mt-name">${esc(m.name)}</span>` : ''}
                 </div>
-                ${m.kind === 'wi' ? '' : `<div class="mt-text">${m.parts.map(p => renderPartText(p, titleOf)).join('')}</div>`}
-            </div>`);
-        if (collapsed.has(i)) {
-            node.hidden = true;
-            if (!fold) {
-                fold = { count: 0, nodes: [], row: el('<div class="mt-fold menu_button"></div>') };
-                const f = fold;
-                f.row.addEventListener('click', (e) => {
-                    e.stopPropagation();
-                    f.nodes.forEach(n => { n.hidden = false; });
-                    f.row.remove();
-                });
-                box.append(f.row);
-            }
-            fold.count++;
-            fold.nodes.push(node);
-            fold.row.textContent = `메시지 ${fold.count}개`;
-        } else {
-            fold = null;
-        }
-        box.append(node);
-    });
+                ${m.kind === 'wi' ? '' : `<div class="mt-text">${m.parts.map(p => renderPartText(p, titleOf, tr)).join('')}</div>`}
+            </div>`));
+    }
     return box;
 }
 
@@ -342,7 +316,7 @@ function render(root, name) {
     // listeners go on this render's own elements; `left` itself lives across renders
     const cardsBox = renderCards(result, titleFor, state.tr, state.closed);
     left.append(cardsBox);
-    const msgs = renderPrompt(result, titleOf);
+    const msgs = renderPrompt(result, titleOf, state.view === 'tr' ? state.trOut : null);
     right.append(msgs);
 
     const byN = n => result.events.find(x => x.n === Number(n)) ?? null;
@@ -508,14 +482,6 @@ function render(root, name) {
     state.findPreview = (q) => {
         clearMarks(msgs);
         if (!q) return [];
-        // folded chat runs holding a match are opened first
-        const lower = q.toLowerCase();
-        msgs.querySelectorAll('.mt-msg[hidden]').forEach((m) => {
-            if (!m.hidden || !m.textContent.toLowerCase().includes(lower)) return;
-            let fold = m.previousElementSibling;
-            while (fold && !fold.classList.contains('mt-fold')) fold = fold.previousElementSibling;
-            fold?.click();
-        });
         return [...msgs.querySelectorAll('.mt-text')].flatMap(t => markText(t, q));
     };
     root.mtSearch?.cards.refresh(false);
@@ -601,26 +567,41 @@ export async function openTracePopup() {
                     <div class="mt-cards-box"></div>
                 </div>
                 <div class="mt-col mt-col-preview">
-                    <h4><i class="fa-solid fa-wand-magic-sparkles"></i>미리보기</h4>
-                    <div class="mt-stick">${searchBar()}</div>
+                    <div class="mt-stick">
+                        <h4>
+                            <i class="fa-solid fa-wand-magic-sparkles"></i><span class="mt-h-label">미리보기</span>
+                            ${profileList.length ? `<span class="mt-h-tools">
+                                <span class="mt-view-tab mt-on" data-view="source">원문</span>
+                                <span class="mt-view-tab" data-view="tr">번역</span>
+                            </span>` : ''}
+                        </h4>
+                        ${searchBar()}
+                    </div>
                     <div class="mt-prompt"></div>
                 </div>
             </div>
         </div>`);
     const palette = themePalette();
     applyPalette(root, palette);
-    root.mtState = { result: null, tr: null, closed: new Set(), findCards: null, findPreview: null };
+    root.mtState = { result: null, tr: null, trOut: null, view: 'source', closed: new Set(), findCards: null, findPreview: null };
     root.mtSearch = {
         cards: searchRow(root.querySelector('.mt-col-cards .mt-search'), () => root.mtState.findCards ?? (() => [])),
         preview: searchRow(root.querySelector('.mt-col-preview .mt-search'), () => root.mtState.findPreview ?? (() => [])),
     };
     const select = root.querySelector('.mt-preset');
     const trButton = root.querySelector('.mt-translate');
+    const viewTabs = [...root.querySelectorAll('.mt-view-tab')];
+    const showView = (view) => {
+        root.mtState.view = view;
+        viewTabs.forEach(t => t.classList.toggle('mt-on', t.dataset.view === view));
+    };
     const rerun = () => render(root, select.value);
     select.addEventListener('change', () => {
         // a new preset has other comments; translate again when asked
         root.mtState.tr = null;
+        root.mtState.trOut = null;
         trButton?.classList.remove('mt-on');
+        showView('source');
         rerun();
     });
     root.querySelector('.mt-rerun').addEventListener('click', rerun);
@@ -667,6 +648,50 @@ export async function openTracePopup() {
             trButton.classList.remove('mt-busy');
         }
     });
+
+    /** Redraws with the message that was at the top of the preview still there. */
+    const rerunInPlace = () => {
+        const col = root.querySelector('.mt-col-preview');
+        const top = col.getBoundingClientRect().top;
+        const before = [...col.querySelectorAll('.mt-msg')];
+        const i = before.findIndex(m => m.getBoundingClientRect().bottom > top);
+        const offset = i >= 0 ? before[i].getBoundingClientRect().top - top : 0;
+        rerun();
+        const same = col.querySelectorAll('.mt-msg')[i];
+        if (same) col.scrollTop += same.getBoundingClientRect().top - top - offset;
+    };
+    // 원문 / 번역: the first visit to 번역 asks for it; after that only paragraphs not seen before are sent
+    viewTabs.forEach(tab => tab.addEventListener('click', async () => {
+        const state = root.mtState;
+        if (tab.dataset.view === 'source') {
+            if (state.view === 'source') return;
+            showView('source');
+            rerunInPlace();
+            return;
+        }
+        const texts = [...new Set((state.result?.messages ?? [])
+            .filter(m => m.kind !== 'wi')
+            .flatMap(m => m.parts.flatMap(p => sendTexts(partUnits(p) ?? []))))];
+        if (!texts.length) {
+            toastr.info('번역할 내용이 없습니다.');
+            return;
+        }
+        const preset = select.value;
+        tab.classList.add('mt-busy');
+        try {
+            const tr = await translateTexts(texts, profileSelect?.value || pickedProfile());
+            // another preset was picked while waiting: its text is not this one's
+            if (select.value !== preset) return;
+            state.trOut = tr;
+            showView('tr');
+            rerunInPlace();
+        } catch (error) {
+            console.error('[MacroTrace]', error);
+            toastr.error(error?.message || String(error));
+        } finally {
+            tab.classList.remove('mt-busy');
+        }
+    }));
 
     rerun();
     const shown = callGenericPopup(root, POPUP_TYPE.DISPLAY, '', { large: true, wide: true, allowVerticalScrolling: false });

@@ -30,7 +30,6 @@ const MARKER_FIELD = {
 };
 
 const ABSOLUTE = 1;
-const NAMES = { NONE: -1, DEFAULT: 0, COMPLETION: 1, CONTENT: 2 };
 
 function pickOrder(promptOrder) {
     if (!Array.isArray(promptOrder)) return [];
@@ -91,19 +90,12 @@ function searchParts(doc, text) {
     return [part(text, idx >= 0 ? d : null, Math.max(idx, 0))];
 }
 
-function chatMessages(namesBehavior) {
-    const list = [];
-    for (const m of chat) {
-        if (m.is_system || m.extra?.[IGNORE_SYMBOL]) continue;
-        let role = m.is_user ? 'user' : 'assistant';
-        if (m.extra?.type === 'narrator') role = 'system';
-        let content = String(m.mes ?? '');
-        const named = m.force_avatar && !m.is_user && m.extra?.type !== 'narrator';
-        if (namesBehavior === NAMES.CONTENT && m.extra?.type !== 'narrator') content = `${m.name}: ${content}`;
-        if (namesBehavior === NAMES.DEFAULT && named) content = `${m.name}: ${content}`;
-        list.push({ role, name: namesBehavior === NAMES.COMPLETION ? m.name : undefined, kind: 'chat', card: 'chatHistory', parts: [part(content.replace(/\r/gm, ''))] });
-    }
-    return list;
+/** Who spoke last in the open chat; the chat itself is not shown. */
+function lastChatRole() {
+    const m = chat.findLast(x => !x.is_system && !x.extra?.[IGNORE_SYMBOL]);
+    if (!m) return null;
+    if (m.is_user) return 'user';
+    return m.extra?.type === 'narrator' ? 'system' : 'assistant';
 }
 
 /** Mirrors populationInjectionPrompts(): newest-first list in, oldest-first out. */
@@ -126,7 +118,7 @@ function injectInChat(newestFirst, absolutes, extPrompts) {
                 if (ext.length) pieces.push(joinParts(ext.map(p => p.parts), '\n'));
                 const joint = joinParts(pieces.map(trimParts).filter(x => x.length), '\n');
                 if (joint.length) {
-                    roleMessages.push({ role, kind: 'inject', card: [...own, ...ext].map(p => p.id).find(Boolean) ?? 'chatHistory', label: [...own, ...ext].map(p => p.label).join(', '), parts: joint });
+                    roleMessages.push({ role, kind: 'inject', depth: i, card: [...own, ...ext].map(p => p.id).find(Boolean) ?? 'chatHistory', label: `${[...own, ...ext].map(p => p.label).join(', ')} · 깊이 ${i}`, parts: joint });
                 }
             }
         }
@@ -318,9 +310,13 @@ export function simulate(preset) {
 
     const history = [];
     if (newChat?.out) history.push({ role: 'system', id: 'newMainChat', card: 'chatHistory', label: '새 채팅', kind: 'prompt', parts: docParts(newChat.doc) });
-    const chatList = injectInChat(chatMessages(Number(P('names_behavior') ?? 0)).reverse(), absolutes, extPrompts);
-    history.push(...chatList);
-    if (chatList.at(-1)?.role === 'assistant' && P('send_if_empty')) {
+    // the chat is only a place here: no preset macro lands in it. Prompts set to a depth do sit
+    // between its messages, so they follow it, deepest first.
+    const injected = injectInChat([], absolutes, extPrompts);
+    history.push({ role: 'system', id: 'chatHistory', card: 'chatHistory', label: byId('chatHistory')?.name || 'Chat History', kind: 'wi', parts: [] });
+    history.push(...injected);
+    const lastRole = injected.findLast(m => m.depth === 0)?.role ?? lastChatRole() ?? injected.at(-1)?.role;
+    if (lastRole === 'assistant' && P('send_if_empty')) {
         history.push({ role: 'user', id: 'emptyUserMessageReplacement', card: 'chatHistory', label: 'send_if_empty', kind: 'prompt', parts: [part(P('send_if_empty'))] });
     }
 

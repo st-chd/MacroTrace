@@ -111,7 +111,8 @@
     font-weight: normal;
 }
 
-.mt-fold-all {
+.mt-fold-all,
+.mt-view-tab {
     padding: 1px 9px;
     border-radius: 999px;
     border: 1px solid var(--mt-line);
@@ -121,9 +122,21 @@
     white-space: nowrap;
 }
 
-.mt-fold-all:hover {
+.mt-fold-all:hover,
+.mt-view-tab:hover {
     color: var(--mt-accent-strong);
     border-color: var(--mt-accent-line);
+}
+
+.mt-view-tab.mt-on {
+    color: var(--mt-accent-strong);
+    background: var(--mt-accent-soft);
+    border-color: var(--mt-accent-line);
+}
+
+.mt-view-tab.mt-busy {
+    pointer-events: none;
+    opacity: 0.5;
 }
 
 .mt-card-head.mt-foldable {
@@ -501,9 +514,16 @@
 /* search row (and the path on the left) stay on top while the column scrolls */
 .mt-stick {
     position: sticky;
-    top: 0;
+    /* over the column's own 2px top padding, or the text behind shows in it */
+    top: -2px;
+    padding-top: 2px;
     z-index: 3;
     background: var(--mt-page, #fff);
+}
+
+/* a margin would let the text behind show through above the heading */
+.mt-stick h4 {
+    margin-top: 0;
 }
 
 .mt-path {
@@ -708,14 +728,6 @@
     box-shadow: 0 0 0 2px var(--mt-accent-soft);
 }
 
-.mt-fold {
-    align-self: flex-start;
-    margin: 0;
-    padding: 2px 12px;
-    border-radius: 999px;
-    font-size: 0.85em;
-}
-
 @keyframes mt-flash {
     from { box-shadow: 0 0 0 3px var(--mt-accent-line); background-color: var(--mt-accent-soft); }
     to { box-shadow: 0 0 0 3px transparent; }
@@ -769,14 +781,13 @@
         padding: 0 2px 4px 0;
     }
 
-    .mt-col-preview h4,
-    .mt-col-cards h4 > i,
-    .mt-col-cards h4 > .mt-h-label,
-    .mt-col-cards h4::after {
+    .mt-col h4 > i,
+    .mt-col h4 > .mt-h-label,
+    .mt-col h4::after {
         display: none;
     }
 
-    .mt-col-cards h4 {
+    .mt-col h4 {
         justify-content: flex-end;
         margin: 0 0 6px;
     }
