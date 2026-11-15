@@ -250,7 +250,7 @@ export async function translateTexts(texts, profileId) {
             JSON.stringify(batch),
         ].join('\n');
         const service = SillyTavern.getContext().ConnectionManagerRequestService;
-        const res = await service.sendRequest(profileId, [{ role: 'user', content: prompt }], 4096);
+        const res = await service.sendRequest(profileId, [{ role: 'user', content: prompt }], 16384);
         const arr = parseArray(typeof res === 'string' ? res : res?.content);
         if (!arr || arr.length !== batch.length) throw new Error('번역 결과를 읽지 못했습니다.');
         batch.forEach((t, i) => { cache[t] = String(arr[i]); });
