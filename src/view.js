@@ -250,19 +250,21 @@ function renderPartText(p, titleOf, tr) {
     return html;
 }
 
-function renderPrompt(result, titleOf, tr) {
+function renderPrompt(result, titleOf, tr, closed) {
     const box = el('<div class="mt-msgs"></div>');
-    for (const m of result.messages) {
+    result.messages.forEach((m, i) => {
+        const body = m.kind !== 'wi';
         box.append(el(`
-            <div class="mt-msg mt-role-${esc(m.role)}${m.kind === 'wi' ? ' mt-wi' : ''}"${m.card ? ` data-card="${esc(m.card)}"` : ''}>
-                <div class="mt-msg-head">
+            <div class="mt-msg mt-role-${esc(m.role)}${body ? '' : ' mt-wi'}${body && closed.has(i) ? ' mt-closed' : ''}" data-i="${i}"${m.card ? ` data-card="${esc(m.card)}"` : ''}>
+                <div class="mt-msg-head${body ? ' mt-foldable' : ''}">
                     <span class="mt-role">${esc(m.role)}</span>
                     ${m.label ? `<span class="mt-label">${esc(m.label)}</span>` : ''}
                     ${m.name ? `<span class="mt-name">${esc(m.name)}</span>` : ''}
+                    ${body ? '<span class="mt-card-fold fa-solid fa-chevron-up"></span>' : ''}
                 </div>
-                ${m.kind === 'wi' ? '' : `<div class="mt-text">${m.parts.map(p => renderPartText(p, titleOf, tr)).join('')}</div>`}
+                ${body ? `<div class="mt-text">${m.parts.map(p => renderPartText(p, titleOf, tr)).join('')}</div>` : ''}
             </div>`));
-    }
+    });
     return box;
 }
 
@@ -316,7 +318,7 @@ function render(root, name) {
     // listeners go on this render's own elements; `left` itself lives across renders
     const cardsBox = renderCards(result, titleFor, state.tr, state.closed);
     left.append(cardsBox);
-    const msgs = renderPrompt(result, titleOf, state.view === 'tr' ? state.trOut : null);
+    const msgs = renderPrompt(result, titleOf, state.view === 'tr' ? state.trOut : null, state.closedMsgs);
     right.append(msgs);
 
     const byN = n => result.events.find(x => x.n === Number(n)) ?? null;
@@ -412,6 +414,15 @@ function render(root, name) {
     };
 
     msgs.addEventListener('click', (e) => {
+        // the head folds the message, like a card head on the left; the text jumps to the card
+        const head = e.target.closest('.mt-msg-head.mt-foldable');
+        if (head) {
+            const msg = head.closest('.mt-msg');
+            const i = Number(msg.dataset.i);
+            if (msg.classList.toggle('mt-closed')) state.closedMsgs.add(i);
+            else state.closedMsgs.delete(i);
+            return;
+        }
         const mark = e.target.closest('.mt-hit');
         const ev = mark ? byN(mark.dataset.ev) : null;
         // a result split over lines is several marks with the same number
@@ -481,8 +492,14 @@ function render(root, name) {
     };
     state.findPreview = (q) => {
         clearMarks(msgs);
+        msgs.querySelectorAll('.mt-find-open').forEach(m => m.classList.remove('mt-find-open'));
         if (!q) return [];
-        return [...msgs.querySelectorAll('.mt-text')].flatMap(t => markText(t, q));
+        return [...msgs.querySelectorAll('.mt-text')].flatMap((t) => {
+            const marks = markText(t, q);
+            const msg = t.closest('.mt-msg');
+            if (marks.length && msg.classList.contains('mt-closed')) msg.classList.add('mt-find-open');
+            return marks;
+        });
     };
     root.mtSearch?.cards.refresh(false);
     root.mtSearch?.preview.refresh(false);
@@ -570,10 +587,13 @@ export async function openTracePopup() {
                     <div class="mt-stick">
                         <h4>
                             <i class="fa-solid fa-wand-magic-sparkles"></i><span class="mt-h-label">미리보기</span>
-                            ${profileList.length ? `<span class="mt-h-tools">
+                            <span class="mt-h-tools">
+                                <span class="mt-fold-all" data-fold="open">전체 열기</span>
+                                <span class="mt-fold-all" data-fold="close">전체 접기</span>
+                                ${profileList.length ? `
                                 <span class="mt-view-tab mt-on" data-view="source">원문</span>
-                                <span class="mt-view-tab" data-view="tr">번역</span>
-                            </span>` : ''}
+                                <span class="mt-view-tab" data-view="tr">번역</span>` : ''}
+                            </span>
                         </h4>
                         ${searchBar()}
                     </div>
@@ -583,7 +603,7 @@ export async function openTracePopup() {
         </div>`);
     const palette = themePalette();
     applyPalette(root, palette);
-    root.mtState = { result: null, tr: null, trOut: null, view: 'source', closed: new Set(), findCards: null, findPreview: null };
+    root.mtState = { result: null, tr: null, trOut: null, view: 'source', closed: new Set(), closedMsgs: new Set(), findCards: null, findPreview: null };
     root.mtSearch = {
         cards: searchRow(root.querySelector('.mt-col-cards .mt-search'), () => root.mtState.findCards ?? (() => [])),
         preview: searchRow(root.querySelector('.mt-col-preview .mt-search'), () => root.mtState.findPreview ?? (() => [])),
@@ -600,19 +620,30 @@ export async function openTracePopup() {
         // a new preset has other comments; translate again when asked
         root.mtState.tr = null;
         root.mtState.trOut = null;
+        // messages are kept by place, which means nothing in another preset
+        root.mtState.closedMsgs.clear();
         trButton?.classList.remove('mt-on');
         showView('source');
         rerun();
     });
     root.querySelector('.mt-rerun').addEventListener('click', rerun);
     root.querySelectorAll('.mt-tab').forEach(t => t.addEventListener('click', () => showTab(root, t.dataset.tab)));
-    root.querySelectorAll('.mt-fold-all').forEach(b => b.addEventListener('click', () => {
+    root.querySelectorAll('.mt-col-cards .mt-fold-all').forEach(b => b.addEventListener('click', () => {
         const close = b.dataset.fold === 'close';
         root.querySelectorAll('.mt-card').forEach((card) => {
             if (!card.querySelector('.mt-card-body')) return;
             card.classList.toggle('mt-closed', close);
             if (close) root.mtState.closed.add(card.dataset.card);
             else root.mtState.closed.delete(card.dataset.card);
+        });
+    }));
+    root.querySelectorAll('.mt-col-preview .mt-fold-all').forEach(b => b.addEventListener('click', () => {
+        const close = b.dataset.fold === 'close';
+        root.querySelectorAll('.mt-msg').forEach((msg) => {
+            if (!msg.querySelector('.mt-text')) return;
+            msg.classList.toggle('mt-closed', close);
+            if (close) root.mtState.closedMsgs.add(Number(msg.dataset.i));
+            else root.mtState.closedMsgs.delete(Number(msg.dataset.i));
         });
     }));
 

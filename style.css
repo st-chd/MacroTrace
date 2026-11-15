@@ -163,6 +163,22 @@
     display: none;
 }
 
+.mt-msg-head.mt-foldable:hover .mt-card-fold {
+    color: var(--mt-accent-strong);
+}
+
+.mt-msg.mt-closed .mt-card-fold {
+    transform: rotate(180deg);
+}
+
+.mt-msg.mt-closed:not(.mt-find-open) .mt-text {
+    display: none;
+}
+
+.mt-msg.mt-closed {
+    padding-bottom: 6px;
+}
+
 .mt-root {
     position: relative;
 }
