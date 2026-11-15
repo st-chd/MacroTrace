@@ -1,5 +1,6 @@
 import { saveSettingsDebounced } from '../../../../../script.js';
 import { extension_settings } from '../../../../extensions.js';
+import { openai_settings, openai_setting_names } from '../../../../openai.js';
 
 // Translations stay in this browser only (user's choice), keyed by the original comment text.
 export const CACHE_KEY = 'macrotrace-translations';
@@ -225,10 +226,16 @@ export function unitParts(unit, tr) {
     return translated ?? parseMarked(unit.body, unit.marks, tr);
 }
 
+// Requests still out, text → promise of { text: translation } for its batch. Module-level, so a
+// popup opened again while an older one's request runs waits for it instead of sending it twice.
+const pending = new Map();
+
 /** Korean for each text; only texts not translated before are sent, a few thousand letters per request. */
 export async function translateTexts(texts, profileId) {
     const cache = loadCache();
-    const todo = [...new Set(texts)].filter(t => !Object.hasOwn(cache, t));
+    const unique = [...new Set(texts)].filter(t => !Object.hasOwn(cache, t));
+    const waits = new Set(unique.filter(t => pending.has(t)).map(t => pending.get(t)));
+    const todo = unique.filter(t => !pending.has(t));
     const batches = [];
     let size = 0;
     for (const t of todo) {
@@ -239,23 +246,54 @@ export async function translateTexts(texts, profileId) {
         batches.at(-1).push(t);
         size += t.length;
     }
+    // one after another, as before; a failed batch stops the ones after it
+    let prev = Promise.resolve();
     for (const batch of batches) {
-        const prompt = [
-            'Translate each string in the JSON array into natural Korean.',
-            'Keep anything written inside {{ }} exactly as it is.',
-            'Keep the markers ⟦1⟧ and ⟦/1⟧ exactly as they are, each one once. Text between ⟦1⟧ and ⟦/1⟧ is translated too and stays between them.',
-            'Keep the line breaks.',
-            'Reply with only a JSON array of the translations, in the same order.',
-            '',
-            JSON.stringify(batch),
-        ].join('\n');
-        const service = SillyTavern.getContext().ConnectionManagerRequestService;
-        const res = await service.sendRequest(profileId, [{ role: 'user', content: prompt }], 16384);
-        const arr = parseArray(typeof res === 'string' ? res : res?.content);
-        if (!arr || arr.length !== batch.length) throw new Error('번역 결과를 읽지 못했습니다.');
-        batch.forEach((t, i) => { cache[t] = String(arr[i]); });
-        // kept per request, so a later failure does not throw away what is done
-        saveCache(cache);
+        const run = prev.then(() => sendBatch(batch, profileId));
+        batch.forEach(t => pending.set(t, run));
+        run.catch(() => {}).finally(() => batch.forEach((t) => {
+            if (pending.get(t) === run) pending.delete(t);
+        }));
+        waits.add(run);
+        prev = run;
     }
-    return new Map(texts.map(t => [t, cache[t]]));
+    const done = await Promise.all(waits);
+    // `done` too, in case this browser blocks storage
+    const all = Object.assign(loadCache(), cache, ...done);
+    return new Map(texts.map(t => [t, all[t]]));
+}
+
+// Fallback when the profile has no preset: without one ST sends no max_tokens of its own
+const FALLBACK_MAX_TOKENS = 16384;
+
+/** Max response tokens of the connection profile's preset, so translation follows what the user set there. */
+function profileMaxTokens(profileId) {
+    try {
+        const profile = SillyTavern.getContext().ConnectionManagerRequestService.getProfile(profileId);
+        const max = Number(openai_settings?.[openai_setting_names?.[profile?.preset]]?.openai_max_tokens);
+        return max > 0 ? max : FALLBACK_MAX_TOKENS;
+    } catch {
+        return FALLBACK_MAX_TOKENS;
+    }
+}
+
+async function sendBatch(batch, profileId) {
+    const prompt = [
+        'Translate each string in the JSON array into natural Korean.',
+        'Keep anything written inside {{ }} exactly as it is.',
+        'Keep the markers ⟦1⟧ and ⟦/1⟧ exactly as they are, each one once. Text between ⟦1⟧ and ⟦/1⟧ is translated too and stays between them.',
+        'Keep the line breaks.',
+        'Reply with only a JSON array of the translations, in the same order.',
+        '',
+        JSON.stringify(batch),
+    ].join('\n');
+    const service = SillyTavern.getContext().ConnectionManagerRequestService;
+    const res = await service.sendRequest(profileId, [{ role: 'user', content: prompt }], profileMaxTokens(profileId));
+    const arr = parseArray(typeof res === 'string' ? res : res?.content);
+    if (!arr || arr.length !== batch.length) throw new Error('번역 결과를 읽지 못했습니다.');
+    const got = Object.fromEntries(batch.map((t, i) => [t, String(arr[i])]));
+    // kept per request, so a later failure does not throw away what is done; read again
+    // right before writing so another popup's translations saved meanwhile are not lost
+    saveCache({ ...loadCache(), ...got });
+    return got;
 }
