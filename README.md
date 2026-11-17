@@ -1,5 +1,5 @@
 # MacroTrace
-<img src="https://raw.githubusercontent.com/st-chd/chd-asset/refs/heads/main/Asset-MacroTrace/sample.png">
+<img src="https://raw.githubusercontent.com/st-chd/chd-asset/refs/heads/main/Asset-MacroTrace/sample.webp">
 SillyTavern Chat Completion 프리셋의 매크로가 최종 프롬프트에 어떻게 들어가는지 보여 주는 확장입니다.
 결과를 누르면 그 값을 만든 매크로로 이동하고, 변수 값은 처음 넣은 `setvar`까지 따라 올라갑니다.
 
