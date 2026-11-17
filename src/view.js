@@ -549,6 +549,42 @@ function searchBar() {
         </div>`;
 }
 
+/** One plain reason for a request that left texts untranslated. */
+function failReason(f) {
+    if (f.error) return `요청 오류: ${f.error}`;
+    if (!f.reply.trim()) return '빈 응답';
+    if (f.form === 'none') return '응답 형식이 달라 읽지 못함';
+    if (!f.ended) return '끝 표시(=== END ===)가 없음: 응답이 중간에 끊긴 것 같음';
+    return '응답에서 일부 번호가 빠짐';
+}
+
+function failReport(fails) {
+    return fails.map((f, i) => [
+        `[${i + 1}] ${f.time} · ${f.profile}${f.model ? ` · ${f.model}` : ''} · 최대 응답 ${f.maxTokens}`,
+        `원인: ${failReason(f)}`,
+        `보낸 문단 ${f.sent}개 (${f.letters}자) → 받은 문단 ${f.got}개`,
+        ...(f.reasoning ? [`생각 ${f.reasoning}자`] : []),
+        ...(f.missing?.length ? ['', '못 받은 문단:', ...f.missing.map(t => `- ${t.replace(/\s+/g, ' ').slice(0, 80)}`)] : []),
+        ...(f.reply != null ? ['', '받은 응답:', f.reply || '(없음)'] : []),
+    ].join('\n')).join('\n\n────────\n\n');
+}
+
+/** Toast for texts that came back untranslated; clicking it opens what went wrong. */
+function warnFails(fails, palette) {
+    if (!fails.length) return;
+    const count = fails.reduce((n, f) => n + f.sent - f.got, 0);
+    toastr.warning('눌러서 원인 보기', `번역 못 한 문단 ${count}개`, {
+        timeOut: 15000,
+        onclick: () => {
+            const box = el(`<div class="mt-root mt-report"><textarea class="text_pole" readonly></textarea></div>`);
+            applyPalette(box, palette);
+            box.querySelector('textarea').value = failReport(fails);
+            callGenericPopup(box, POPUP_TYPE.TEXT, '', { wide: true, large: true, allowVerticalScrolling: true });
+            if (palette.darkBg) box.closest('.popup')?.classList.add('mt-light-popup');
+        },
+    });
+}
+
 export async function openTracePopup() {
     const names = presetNames();
     const current = oai_settings.preset_settings_openai;
@@ -654,6 +690,7 @@ export async function openTracePopup() {
     }
     trButton?.addEventListener('click', async () => {
         const state = root.mtState;
+        if (trButton.classList.contains('mt-busy')) return;
         if (state.tr) {
             state.tr = null;
             trButton.classList.remove('mt-on');
@@ -667,11 +704,19 @@ export async function openTracePopup() {
             return;
         }
         const profileId = profileSelect?.value || pickedProfile();
-        trButton.classList.add('mt-busy');
-        try {
-            state.tr = await translateTexts(texts, profileId);
+        const preset = select.value;
+        // each finished request shows at once
+        const apply = (tr) => {
+            if (select.value !== preset) return;
+            state.tr = tr;
             trButton.classList.add('mt-on');
             rerun();
+        };
+        trButton.classList.add('mt-busy');
+        try {
+            const { tr, fails } = await translateTexts(texts, profileId, apply);
+            if ([...tr.values()].some(Boolean)) apply(tr);
+            warnFails(fails, palette);
         } catch (error) {
             console.error('[MacroTrace]', error);
             toastr.error(error?.message || String(error));
@@ -695,6 +740,7 @@ export async function openTracePopup() {
     viewTabs.forEach(tab => tab.addEventListener('click', async () => {
         const state = root.mtState;
         if (tab.dataset.view === 'source') {
+            state.trWanted = false;
             if (state.view === 'source') return;
             showView('source');
             rerunInPlace();
@@ -708,14 +754,21 @@ export async function openTracePopup() {
             return;
         }
         const preset = select.value;
-        tab.classList.add('mt-busy');
-        try {
-            const tr = await translateTexts(texts, profileSelect?.value || pickedProfile());
+        state.trWanted = true;
+        // each finished request shows at once; 원문 picked meanwhile stays
+        const apply = (tr) => {
             // another preset was picked while waiting: its text is not this one's
             if (select.value !== preset) return;
             state.trOut = tr;
+            if (!state.trWanted) return;
             showView('tr');
             rerunInPlace();
+        };
+        tab.classList.add('mt-busy');
+        try {
+            const { tr, fails } = await translateTexts(texts, profileSelect?.value || pickedProfile(), apply);
+            if ([...tr.values()].some(Boolean)) apply(tr);
+            warnFails(fails, palette);
         } catch (error) {
             console.error('[MacroTrace]', error);
             toastr.error(error?.message || String(error));

@@ -12,21 +12,35 @@
             "name": "Main Prompt",
             "system_prompt": true,
             "role": "system",
-            "content": "{{// The character keeps a steady mood unless provoked.}}{{setvar::이름2::처음 값}}{{setvar::mood::평온}}{{setvar::turn::1}}너는 {{char}}다. {{user}}와 대화한다.\n지금 기분: {{getvar::mood}}"
+            "content": "{{// Core rules. This block runs first, so every later prompt can read the starting values.}}{{setvar::trust::40}}{{setvar::이름2::처음 값}}{{setvar::chapter::2}}{{setvar::ch1::The Lighthouse}}{{setvar::ch2::The Flooded Harbor}}{{setvar::ch3::The Last Ferry}}{{setglobalvar::lang::Korean}}You are {{char}}, roleplaying with {{user}} in an ongoing story. Stay in character at all times and write only {{char}}'s actions, dialogue and thoughts. Treat earlier events as canon; do not contradict what has already happened.\nCurrent chapter: {{getvar::ch{{getvar::chapter}}}} (chapter {{getvar::chapter}})\nReply language: {{getglobalvar::lang}}\nCurrent mood: {{.mood ??= calm}}"
+        },
+        {
+            "identifier": "mt-rules",
+            "name": "Writing Rules",
+            "system_prompt": false,
+            "role": "system",
+            "content": "{{//}}\nThe rules are stored in a variable here and printed later by Post-History Instructions,\nso the path bar has a long value to follow across cards.\n{{///}}{{setvar::rules}}\n1. Write in third person, past tense. Keep each reply between three and six paragraphs.\n2. Show emotion through body language and small actions instead of naming it outright.\n3. Never speak or act for {{user}}. End the reply at a moment where {{user}} can respond.\n4. Keep track of injuries, weather and time of day; do not reset them between replies.\n{{/setvar}}{{setvar::style::{{pick::terse and dry::warm but guarded::quietly sarcastic}}}}Narration style: {{getvar::style}}"
         },
         {
             "identifier": "mt-state",
             "name": "상태",
             "system_prompt": false,
             "role": "system",
-            "content": "{{//}}Track HP, turns and visits here.{{///}}{{addvar::turn::1}}{{.hp ??= 100}}{{.hp -= 5}}턴 {{getvar::turn}} / HP {{.hp}} / 방문 {{$visits++}}{{setvar::이름::{{getvar::이름2}}}}\n{{setvar::요약}}\n턴 {{getvar::turn}}, 처음 이름 {{getvar::이름2}}\n{{/setvar}}"
+            "content": "{{//}}Track HP, turns, trust and visits here.{{///}}{{addvar::turn::1}}턴 {{incvar::turn}} / HP {{.hp ??= 100}} → {{.hp -= 5}}{{.hp}} / 신뢰 {{decvar::trust}} → {{.trust += 15}}{{.trust}} / 방문 {{$visits++}}{{setvar::이름::{{getvar::이름2}}}}\n{{if {{.hp <= 50}}}}{{setvar::condition::badly hurt}}{{else}}{{if {{.hp < 100}}}}{{setvar::condition::bruised}}{{else}}{{setvar::condition::unhurt}}{{/if}}{{/if}}날씨: {{random::rain::fog::clear sky}} / 주사위 {{roll::1d20}}\n{{setvar::요약}}\n턴 {{getvar::turn}}, 처음 이름 {{getvar::이름2}}, 상태 {{getvar::condition}}\n{{/setvar}}"
         },
         {
             "identifier": "mt-cond",
             "name": "말투",
             "system_prompt": false,
             "role": "system",
-            "content": "{{setvar::이름3::{{getvar::이름}}}}{{if {{.mood == 평온}}}}\n차분하게 말한다.\n{{else}}\n거칠게 말한다.\n{{/if}}"
+            "content": "{{setvar::이름3::{{getvar::이름}}}}{{if {{.mood == calm}}}}\n{{if {{.trust >= 50}}}}\n{{char}} speaks calmly and lets a little warmth show when {{user}} is honest.\n{{else}}\n{{char}} speaks calmly but keeps answers short and avoids personal topics.\n{{/if}}\n{{else}}\n{{char}} speaks roughly, in clipped sentences.\n{{/if}}\n{{if !{{getvar::secret}}}}{{char}} has not revealed the secret yet: hint at it, never state it.{{/if}}"
+        },
+        {
+            "identifier": "mt-spare",
+            "name": "예비 규칙",
+            "system_prompt": false,
+            "role": "system",
+            "content": "{{// Turned off: nothing here runs, so mood is not changed to angry.}}{{setvar::mood::angry}}{{setvar::secret::the ferry never left}}The secret is {{getvar::secret}}."
         },
         {
             "identifier": "nsfw",
@@ -40,7 +54,7 @@
             "name": "Post-History Instructions",
             "system_prompt": true,
             "role": "system",
-            "content": "{{setvar::mood::긴장}}마지막 기분: {{getvar::mood}} / 이름: {{getvar::이름3}}\n요약: {{getvar::요약}}"
+            "content": "{{// Final reminders. These run last, so they see every value set above.}}{{setvar::mood::tense}}Final mood: {{getvar::mood}} / Name: {{getvar::이름3}} / Condition: {{getvar::condition}}\n{{getvar::rules}}\nSummary: {{getvar::요약}}"
         },
         {
             "identifier": "mt-depth",
@@ -50,7 +64,17 @@
             "injection_position": 1,
             "injection_depth": 2,
             "injection_order": 100,
-            "content": "[턴 {{getvar::turn}}, 기분 {{.mood}}]"
+            "content": "[턴 {{getvar::turn}}, 기분 {{.mood}}, {{getvar::ch{{getvar::chapter}}}}]"
+        },
+        {
+            "identifier": "mt-depth-time",
+            "name": "시간 알림",
+            "system_prompt": false,
+            "role": "user",
+            "injection_position": 1,
+            "injection_depth": 0,
+            "injection_order": 100,
+            "content": "[OOC: It is {{time}} on {{weekday}}. Keep the scene's time of day consistent with the last reply.]"
         },
         {
             "identifier": "enhanceDefinitions",
@@ -138,12 +162,20 @@
                     "enabled": true
                 },
                 {
+                    "identifier": "mt-rules",
+                    "enabled": true
+                },
+                {
                     "identifier": "mt-state",
                     "enabled": true
                 },
                 {
                     "identifier": "mt-cond",
                     "enabled": true
+                },
+                {
+                    "identifier": "mt-spare",
+                    "enabled": false
                 },
                 {
                     "identifier": "enhanceDefinitions",
@@ -171,6 +203,10 @@
                 },
                 {
                     "identifier": "mt-depth",
+                    "enabled": true
+                },
+                {
+                    "identifier": "mt-depth-time",
                     "enabled": true
                 }
             ]

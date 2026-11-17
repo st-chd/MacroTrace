@@ -76,4 +76,4 @@ https://github.com/st-chd/MacroTrace
 
 ## 예제
 
-`samples/macro-sample.json`은 `setvar`, `getvar`, 줄임 표기, `{{if}}`, 주석을 넣은 예제 프리셋입니다. 프리셋 불러오기로 가져와 쓰면 됩니다.
+`samples/macro-sample.json`은 변수 읽기·쓰기, 줄임 표기, 겹친 `{{if}}`, 블록 `setvar`, 이름 안에 매크로가 든 변수, 전역 변수, 랜덤, 주석, 깊이 주입을 넣은 예제 프리셋입니다. 프리셋 불러오기로 가져와 쓰면 됩니다.

@@ -86,7 +86,7 @@ const TAG = /⟦(\/?)(\d+)⟧/g;
 // a result longer than this, or over several lines, is translated on its own
 const INLINE_MAX = 200;
 const UNIT_MAX = 1500;
-const BATCH_MAX = 3000;
+const BATCH_MAX = 1500;
 
 /** Top-level macro results that landed inside this part of the output, in order. */
 export function resultSpans(p) {
@@ -226,12 +226,17 @@ export function unitParts(unit, tr) {
     return translated ?? parseMarked(unit.body, unit.marks, tr);
 }
 
-// Requests still out, text → promise of { text: translation } for its batch. Module-level, so a
-// popup opened again while an older one's request runs waits for it instead of sending it twice.
+// Requests still out, text → promise of { got, fail } for its batch. Module-level, so a popup
+// opened again while an older one's request runs waits for it instead of sending it twice.
 const pending = new Map();
 
-/** Korean for each text; only texts not translated before are sent, a few thousand letters per request. */
-export async function translateTexts(texts, profileId) {
+/**
+ * Korean for each text; only texts not translated before are sent, a few thousand letters per request.
+ * Batches go one after another and a failed one does not stop the rest. `onProgress` gets the
+ * translations so far after each batch. Resolves to { tr, fails }: `fails` describes the requests
+ * that left texts untranslated (for the details window).
+ */
+export async function translateTexts(texts, profileId, onProgress) {
     const cache = loadCache();
     const unique = [...new Set(texts)].filter(t => !Object.hasOwn(cache, t));
     const waits = new Set(unique.filter(t => pending.has(t)).map(t => pending.get(t)));
@@ -246,54 +251,120 @@ export async function translateTexts(texts, profileId) {
         batches.at(-1).push(t);
         size += t.length;
     }
-    // one after another, as before; a failed batch stops the ones after it
     let prev = Promise.resolve();
     for (const batch of batches) {
         const run = prev.then(() => sendBatch(batch, profileId));
         batch.forEach(t => pending.set(t, run));
-        run.catch(() => {}).finally(() => batch.forEach((t) => {
+        run.finally(() => batch.forEach((t) => {
             if (pending.get(t) === run) pending.delete(t);
         }));
         waits.add(run);
         prev = run;
     }
-    const done = await Promise.all(waits);
-    // `done` too, in case this browser blocks storage
-    const all = Object.assign(loadCache(), cache, ...done);
-    return new Map(texts.map(t => [t, all[t]]));
+    // `got` too, in case this browser blocks storage
+    const got = { ...cache };
+    const current = () => new Map(texts.map(t => [t, got[t]]));
+    const fails = [];
+    await Promise.all([...waits].map(run => run.then((res) => {
+        Object.assign(got, res.got);
+        if (res.fail) fails.push(res.fail);
+        if (Object.keys(res.got).length) onProgress?.(current());
+    })));
+    return { tr: current(), fails };
 }
 
 // Fallback when the profile has no preset: without one ST sends no max_tokens of its own
 const FALLBACK_MAX_TOKENS = 16384;
 
-/** Max response tokens of the connection profile's preset, so translation follows what the user set there. */
-function profileMaxTokens(profileId) {
+function profileOf(profileId) {
     try {
-        const profile = SillyTavern.getContext().ConnectionManagerRequestService.getProfile(profileId);
-        const max = Number(openai_settings?.[openai_setting_names?.[profile?.preset]]?.openai_max_tokens);
-        return max > 0 ? max : FALLBACK_MAX_TOKENS;
+        return SillyTavern.getContext().ConnectionManagerRequestService.getProfile(profileId);
     } catch {
-        return FALLBACK_MAX_TOKENS;
+        return null;
     }
+}
+
+/** Max response tokens of the connection profile's preset, so translation follows what the user set there. */
+function profileMaxTokens(profile) {
+    const max = Number(openai_settings?.[openai_setting_names?.[profile?.preset]]?.openai_max_tokens);
+    return max > 0 ? max : FALLBACK_MAX_TOKENS;
+}
+
+/** An error with the reasons under it (ST wraps the API's own message as `cause`). */
+function errorText(error) {
+    const out = [];
+    for (let e = error; e && out.length < 5; e = e.cause) out.push(e?.message || String(e));
+    return out.join(': ');
+}
+
+const HEAD = /^[ \t]*===[ \t]*(\d+|END)[ \t]*===[ \t]*$/gim;
+
+/**
+ * Reads `=== 1 ===` … `=== END ===` replies: items[n - 1] for each number that came back. An item
+ * with no head after it (the reply was cut off) is not kept. A JSON array is read too.
+ */
+export function parseReply(text, count) {
+    text = String(text ?? '');
+    const heads = [...text.matchAll(HEAD)];
+    if (!heads.length) {
+        const arr = parseArray(text);
+        return { items: arr ? arr.slice(0, count).map(v => (typeof v === 'string' ? v : null)) : [], ended: arr?.length === count, form: arr ? 'json' : 'none' };
+    }
+    const items = [];
+    let ended = false;
+    heads.forEach((h, i) => {
+        if (h[1].toUpperCase() === 'END') {
+            ended = true;
+            return;
+        }
+        const n = Number(h[1]);
+        const next = heads[i + 1];
+        if (!next || n < 1 || n > count || items[n - 1] != null) return;
+        items[n - 1] = text.slice(h.index + h[0].length, next.index).trim();
+    });
+    return { items, ended, form: 'blocks' };
 }
 
 async function sendBatch(batch, profileId) {
     const prompt = [
-        'Translate each string in the JSON array into natural Korean.',
+        'Translate each numbered text below into natural Korean.',
         'Keep anything written inside {{ }} exactly as it is.',
         'Keep the markers ⟦1⟧ and ⟦/1⟧ exactly as they are, each one once. Text between ⟦1⟧ and ⟦/1⟧ is translated too and stays between them.',
         'Keep the line breaks.',
-        'Reply with only a JSON array of the translations, in the same order.',
+        'Reply in the same form and nothing else: each translation under a "=== n ===" line with its number, then a last line "=== END ===".',
         '',
-        JSON.stringify(batch),
+        ...batch.map((t, i) => `=== ${i + 1} ===\n${t}`),
+        '=== END ===',
     ].join('\n');
-    const service = SillyTavern.getContext().ConnectionManagerRequestService;
-    const res = await service.sendRequest(profileId, [{ role: 'user', content: prompt }], profileMaxTokens(profileId));
-    const arr = parseArray(typeof res === 'string' ? res : res?.content);
-    if (!arr || arr.length !== batch.length) throw new Error('번역 결과를 읽지 못했습니다.');
-    const got = Object.fromEntries(batch.map((t, i) => [t, String(arr[i])]));
+    const profile = profileOf(profileId);
+    const maxTokens = profileMaxTokens(profile);
+    const info = {
+        time: new Date().toLocaleTimeString(),
+        profile: profile?.name ?? profileId,
+        model: profile?.model ?? '',
+        maxTokens,
+        sent: batch.length,
+        letters: batch.reduce((n, t) => n + t.length, 0),
+    };
+    let res;
+    try {
+        res = await SillyTavern.getContext().ConnectionManagerRequestService.sendRequest(profileId, [{ role: 'user', content: prompt }], maxTokens);
+    } catch (error) {
+        console.error('[MacroTrace] translation request failed', error);
+        return { got: {}, fail: { ...info, got: 0, error: errorText(error), missing: batch } };
+    }
+    const reply = typeof res === 'string' ? res : String(res?.content ?? '');
+    const { items, ended, form } = parseReply(reply, batch.length);
+    const got = {};
+    batch.forEach((t, i) => {
+        if (typeof items[i] === 'string' && items[i].trim()) got[t] = items[i];
+    });
     // kept per request, so a later failure does not throw away what is done; read again
     // right before writing so another popup's translations saved meanwhile are not lost
-    saveCache({ ...loadCache(), ...got });
-    return got;
+    if (Object.keys(got).length) saveCache({ ...loadCache(), ...got });
+    const count = Object.keys(got).length;
+    if (count === batch.length) return { got, fail: null };
+    const fail = { ...info, got: count, ended, form, reasoning: String(res?.reasoning ?? '').length, reply, missing: batch.filter(t => !Object.hasOwn(got, t)) };
+    console.warn('[MacroTrace] translation incomplete', fail);
+    return { got, fail };
 }

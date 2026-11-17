@@ -835,3 +835,14 @@
         font-size: 0.8em;
     }
 }
+
+/* why a translation failed: plain text to read or copy */
+.mt-report textarea {
+    width: 100%;
+    min-height: 60vh;
+    font-family: var(--monoFontFamily, monospace);
+    font-size: 0.85em;
+    line-height: 1.5;
+    resize: vertical;
+    white-space: pre-wrap;
+}
