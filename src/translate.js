@@ -214,6 +214,30 @@ function parseMarked(text, marks, tr) {
     return out;
 }
 
+/**
+ * True when the translation `out` has the markers of `src` each exactly once, every pair closed
+ * before the next one opens and not empty — what `parseMarked` needs to place the results.
+ */
+export function sameMarks(src, out) {
+    const want = [...src.matchAll(TAG)].map(m => m[0]).sort().join();
+    const tags = [...out.matchAll(TAG)];
+    if ((out.match(/⟦/g) ?? []).length !== tags.length) return false;
+    if (tags.map(m => m[0]).sort().join() !== want) return false;
+    let open = null;
+    let cur = 0;
+    for (const m of tags) {
+        if (m[1]) {
+            if (open !== m[2] || !out.slice(cur, m.index).trim()) return false;
+            open = null;
+        } else {
+            if (open !== null) return false;
+            if (src.includes(`⟦/${m[2]}⟧`)) open = m[2];
+        }
+        cur = m.index + m[0].length;
+    }
+    return open === null;
+}
+
 function plainText(unit, tr) {
     const got = unit.send ? tr?.get(unit.body) : null;
     return typeof got === 'string' && got.trim() && !got.includes('⟦') ? got : unit.body;
@@ -232,13 +256,16 @@ const pending = new Map();
 
 /**
  * Korean for each text; only texts not translated before are sent, a few thousand letters per request.
- * Batches go one after another and a failed one does not stop the rest. `onProgress` gets the
- * translations so far after each batch. Resolves to { tr, fails }: `fails` describes the requests
- * that left texts untranslated (for the details window).
+ * Batches go one after another and a failed one does not stop the rest; what a batch missed is sent
+ * once more. `onProgress` gets the translations so far after each batch. Resolves to { tr, fails }:
+ * `fails` describes the requests that left texts untranslated (for the details window); the first
+ * try of a batch that was sent again is marked `retried`. With `again`, those texts are sent even when
+ * translated before; the old translation stays until a new one comes.
  */
-export async function translateTexts(texts, profileId, onProgress) {
-    const cache = loadCache();
-    const unique = [...new Set(texts)].filter(t => !Object.hasOwn(cache, t));
+export async function translateTexts(texts, profileId, onProgress, { again = false } = {}) {
+    // translations kept before the marker check came in may have broken markers: ask again
+    const cache = Object.fromEntries(Object.entries(loadCache()).filter(([t, v]) => typeof v === 'string' && sameMarks(t, v)));
+    const unique = [...new Set(texts)].filter(t => again || !Object.hasOwn(cache, t));
     const waits = new Set(unique.filter(t => pending.has(t)).map(t => pending.get(t)));
     const todo = unique.filter(t => !pending.has(t));
     const batches = [];
@@ -253,7 +280,7 @@ export async function translateTexts(texts, profileId, onProgress) {
     }
     let prev = Promise.resolve();
     for (const batch of batches) {
-        const run = prev.then(() => sendBatch(batch, profileId));
+        const run = prev.then(() => sendTwice(batch, profileId));
         batch.forEach(t => pending.set(t, run));
         run.finally(() => batch.forEach((t) => {
             if (pending.get(t) === run) pending.delete(t);
@@ -267,7 +294,7 @@ export async function translateTexts(texts, profileId, onProgress) {
     const fails = [];
     await Promise.all([...waits].map(run => run.then((res) => {
         Object.assign(got, res.got);
-        if (res.fail) fails.push(res.fail);
+        fails.push(...res.fails);
         if (Object.keys(res.got).length) onProgress?.(current());
     })));
     return { tr: current(), fails };
@@ -356,15 +383,28 @@ async function sendBatch(batch, profileId) {
     const reply = typeof res === 'string' ? res : String(res?.content ?? '');
     const { items, ended, form } = parseReply(reply, batch.length);
     const got = {};
+    // a translation whose ⟦n⟧ markers did not come back could not be placed: not kept, sent again
+    const broken = [];
     batch.forEach((t, i) => {
-        if (typeof items[i] === 'string' && items[i].trim()) got[t] = items[i];
+        if (typeof items[i] !== 'string' || !items[i].trim()) return;
+        if (sameMarks(t, items[i])) got[t] = items[i];
+        else broken.push(t);
     });
     // kept per request, so a later failure does not throw away what is done; read again
     // right before writing so another popup's translations saved meanwhile are not lost
     if (Object.keys(got).length) saveCache({ ...loadCache(), ...got });
     const count = Object.keys(got).length;
     if (count === batch.length) return { got, fail: null };
-    const fail = { ...info, got: count, ended, form, reasoning: String(res?.reasoning ?? '').length, reply, missing: batch.filter(t => !Object.hasOwn(got, t)) };
+    const fail = { ...info, got: count, ended, form, reasoning: String(res?.reasoning ?? '').length, reply, broken, missing: batch.filter(t => !Object.hasOwn(got, t)) };
     console.warn('[MacroTrace] translation incomplete', fail);
     return { got, fail };
+}
+
+/** One batch, and what it missed sent once more on its own. */
+async function sendTwice(batch, profileId) {
+    const first = await sendBatch(batch, profileId);
+    if (!first.fail) return { got: first.got, fails: [] };
+    const again = await sendBatch(first.fail.missing, profileId);
+    const got = { ...first.got, ...again.got };
+    return { got, fails: again.fail ? [{ ...first.fail, retried: true }, again.fail] : [] };
 }

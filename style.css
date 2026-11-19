@@ -267,6 +267,28 @@
     margin-left: 2px;
 }
 
+.mt-msg-again {
+    margin-left: auto;
+    padding: 0 4px;
+    font-size: 0.85em;
+    color: var(--mt-text-soft);
+    cursor: pointer;
+}
+
+.mt-msg-again:hover {
+    color: var(--mt-accent-strong);
+}
+
+.mt-msg-again.mt-busy {
+    cursor: default;
+    color: var(--mt-accent-strong);
+    animation: mt-spin 1s linear infinite;
+}
+
+.mt-msg-again + .mt-card-fold {
+    margin-left: 2px;
+}
+
 .mt-zoom {
     position: absolute;
     inset: 0;

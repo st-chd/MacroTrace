@@ -250,16 +250,26 @@ function renderPartText(p, titleOf, tr) {
     return html;
 }
 
-function renderPrompt(result, titleOf, tr, closed) {
+/** The texts of one preview message that go out for translation. */
+function messageTexts(m) {
+    return m.kind === 'wi' ? [] : [...new Set(m.parts.flatMap(p => sendTexts(partUnits(p) ?? [])))];
+}
+
+function renderPrompt(result, titleOf, tr, closed, retrying) {
     const box = el('<div class="mt-msgs"></div>');
     result.messages.forEach((m, i) => {
         const body = m.kind !== 'wi';
+        // in the translated view, a message with something sent can be translated again
+        const again = tr && messageTexts(m).length
+            ? `<span class="mt-msg-again fa-solid fa-rotate${retrying.has(i) ? ' mt-busy' : ''}" title="다시 번역"></span>`
+            : '';
         box.append(el(`
             <div class="mt-msg mt-role-${esc(m.role)}${body ? '' : ' mt-wi'}${body && closed.has(i) ? ' mt-closed' : ''}" data-i="${i}"${m.card ? ` data-card="${esc(m.card)}"` : ''}>
                 <div class="mt-msg-head${body ? ' mt-foldable' : ''}">
                     <span class="mt-role">${esc(m.role)}</span>
                     ${m.label ? `<span class="mt-label">${esc(m.label)}</span>` : ''}
                     ${m.name ? `<span class="mt-name">${esc(m.name)}</span>` : ''}
+                    ${again}
                     ${body ? '<span class="mt-card-fold fa-solid fa-chevron-up"></span>' : ''}
                 </div>
                 ${body ? `<div class="mt-text">${m.parts.map(p => renderPartText(p, titleOf, tr)).join('')}</div>` : ''}
@@ -318,7 +328,7 @@ function render(root, name) {
     // listeners go on this render's own elements; `left` itself lives across renders
     const cardsBox = renderCards(result, titleFor, state.tr, state.closed);
     left.append(cardsBox);
-    const msgs = renderPrompt(result, titleOf, state.view === 'tr' ? state.trOut : null, state.closedMsgs);
+    const msgs = renderPrompt(result, titleOf, state.view === 'tr' ? state.trOut : null, state.closedMsgs, state.retrying);
     right.append(msgs);
 
     const byN = n => result.events.find(x => x.n === Number(n)) ?? null;
@@ -414,6 +424,12 @@ function render(root, name) {
     };
 
     msgs.addEventListener('click', (e) => {
+        // the request lives with the popup's other translation code
+        const again = e.target.closest('.mt-msg-again');
+        if (again) {
+            if (!again.classList.contains('mt-busy')) root.dispatchEvent(new CustomEvent('mt-translate-again', { detail: Number(again.closest('.mt-msg').dataset.i) }));
+            return;
+        }
         // the head folds the message, like a card head on the left; the text jumps to the card
         const head = e.target.closest('.mt-msg-head.mt-foldable');
         if (head) {
@@ -554,15 +570,17 @@ function failReason(f) {
     if (f.error) return `요청 오류: ${f.error}`;
     if (!f.reply.trim()) return '빈 응답';
     if (f.form === 'none') return '응답 형식이 달라 읽지 못함';
+    if (f.broken?.length && f.got + f.broken.length === f.sent) return '번역에서 ⟦n⟧ 표시가 빠지거나 깨짐';
     if (!f.ended) return '끝 표시(=== END ===)가 없음: 응답이 중간에 끊긴 것 같음';
     return '응답에서 일부 번호가 빠짐';
 }
 
 function failReport(fails) {
     return fails.map((f, i) => [
-        `[${i + 1}] ${f.time} · ${f.profile}${f.model ? ` · ${f.model}` : ''} · 최대 응답 ${f.maxTokens}`,
+        `[${i + 1}] ${f.time} · ${f.profile}${f.model ? ` · ${f.model}` : ''} · 최대 응답 ${f.maxTokens}${f.retried ? ' · 못 받은 문단은 다음 요청으로 다시 보냄' : ''}`,
         `원인: ${failReason(f)}`,
         `보낸 문단 ${f.sent}개 (${f.letters}자) → 받은 문단 ${f.got}개`,
+        ...(f.broken?.length && f.got + f.broken.length < f.sent ? [`⟦n⟧ 표시가 깨진 문단 ${f.broken.length}개`] : []),
         ...(f.reasoning ? [`생각 ${f.reasoning}자`] : []),
         ...(f.missing?.length ? ['', '못 받은 문단:', ...f.missing.map(t => `- ${t.replace(/\s+/g, ' ').slice(0, 80)}`)] : []),
         ...(f.reply != null ? ['', '받은 응답:', f.reply || '(없음)'] : []),
@@ -572,7 +590,8 @@ function failReport(fails) {
 /** Toast for texts that came back untranslated; clicking it opens what went wrong. */
 function warnFails(fails, palette) {
     if (!fails.length) return;
-    const count = fails.reduce((n, f) => n + f.sent - f.got, 0);
+    // a retried request's misses are counted in the request that sent them again
+    const count = fails.filter(f => !f.retried).reduce((n, f) => n + f.sent - f.got, 0);
     toastr.warning('눌러서 원인 보기', `번역 못 한 문단 ${count}개`, {
         timeOut: 15000,
         onclick: () => {
@@ -639,7 +658,7 @@ export async function openTracePopup() {
         </div>`);
     const palette = themePalette();
     applyPalette(root, palette);
-    root.mtState = { result: null, tr: null, trOut: null, view: 'source', closed: new Set(), closedMsgs: new Set(), findCards: null, findPreview: null };
+    root.mtState = { result: null, tr: null, trOut: null, view: 'source', closed: new Set(), closedMsgs: new Set(), retrying: new Set(), findCards: null, findPreview: null };
     root.mtSearch = {
         cards: searchRow(root.querySelector('.mt-col-cards .mt-search'), () => root.mtState.findCards ?? (() => [])),
         preview: searchRow(root.querySelector('.mt-col-preview .mt-search'), () => root.mtState.findPreview ?? (() => [])),
@@ -658,6 +677,7 @@ export async function openTracePopup() {
         root.mtState.trOut = null;
         // messages are kept by place, which means nothing in another preset
         root.mtState.closedMsgs.clear();
+        root.mtState.retrying.clear();
         trButton?.classList.remove('mt-on');
         showView('source');
         rerun();
@@ -746,9 +766,7 @@ export async function openTracePopup() {
             rerunInPlace();
             return;
         }
-        const texts = [...new Set((state.result?.messages ?? [])
-            .filter(m => m.kind !== 'wi')
-            .flatMap(m => m.parts.flatMap(p => sendTexts(partUnits(p) ?? []))))];
+        const texts = [...new Set((state.result?.messages ?? []).flatMap(messageTexts))];
         if (!texts.length) {
             toastr.info('번역할 내용이 없습니다.');
             return;
@@ -776,6 +794,34 @@ export async function openTracePopup() {
             tab.classList.remove('mt-busy');
         }
     }));
+
+    // ⟳ on a message: its texts are sent again even if translated before; the old ones stay
+    // until the new ones come, and the other messages keep theirs
+    root.addEventListener('mt-translate-again', async (e) => {
+        const state = root.mtState;
+        const i = e.detail;
+        const texts = messageTexts(state.result?.messages?.[i] ?? { parts: [] });
+        if (!texts.length || state.retrying.has(i)) return;
+        const preset = select.value;
+        const apply = (tr) => {
+            if (select.value !== preset) return;
+            state.trOut = new Map([...(state.trOut ?? []), ...[...tr].filter(([, v]) => v)]);
+            if (state.view === 'tr') rerunInPlace();
+        };
+        state.retrying.add(i);
+        rerunInPlace();
+        try {
+            const { tr, fails } = await translateTexts(texts, profileSelect?.value || pickedProfile(), apply, { again: true });
+            apply(tr);
+            warnFails(fails, palette);
+        } catch (error) {
+            console.error('[MacroTrace]', error);
+            toastr.error(error?.message || String(error));
+        } finally {
+            state.retrying.delete(i);
+            if (select.value === preset && state.view === 'tr') rerunInPlace();
+        }
+    });
 
     rerun();
     const shown = callGenericPopup(root, POPUP_TYPE.DISPLAY, '', { large: true, wide: true, allowVerticalScrolling: false });
