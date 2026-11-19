@@ -40,13 +40,13 @@ function patch(obj, key, value) {
     };
 }
 
-function nodeRange(node) {
+export function nodeRange(node) {
     const start = node.children?.['Macro.Start']?.[0]?.startOffset;
     const end = node.children?.['Macro.End']?.[0]?.endOffset;
     return Number.isInteger(start) && Number.isInteger(end) ? { start, end } : null;
 }
 
-function walkNodes(node, fn) {
+export function walkNodes(node, fn) {
     if (!node?.children) return;
     for (const list of Object.values(node.children)) {
         for (const child of list) {

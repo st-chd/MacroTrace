@@ -112,6 +112,7 @@
 }
 
 .mt-fold-all,
+.mt-unused,
 .mt-view-tab {
     padding: 1px 9px;
     border-radius: 999px;
@@ -123,11 +124,13 @@
 }
 
 .mt-fold-all:hover,
+.mt-unused:hover,
 .mt-view-tab:hover {
     color: var(--mt-accent-strong);
     border-color: var(--mt-accent-line);
 }
 
+.mt-unused.mt-on,
 .mt-view-tab.mt-on {
     color: var(--mt-accent-strong);
     background: var(--mt-accent-soft);
@@ -683,6 +686,65 @@
 
 .mt-path.mt-folded .mt-path-more {
     display: inline-block;
+}
+
+/* variables written and never read: names, then the cards that write them */
+.mt-unused[hidden],
+.mt-unused-list[hidden] {
+    display: none;
+}
+
+.mt-unused-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 35vh;
+    overflow-y: auto;
+    margin-bottom: 8px;
+    padding: 6px 8px;
+    border: 1px solid var(--mt-accent-line);
+    border-radius: 10px;
+    background: #fff;
+    box-shadow: var(--mt-shadow);
+    font-size: 0.86em;
+}
+
+.mt-unused-name {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    font-weight: 600;
+    word-break: break-all;
+}
+
+.mt-unused-scope {
+    flex: 0 0 auto;
+    font-weight: normal;
+    font-size: 0.85em;
+    color: var(--mt-text-soft);
+}
+
+.mt-unused-at {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 2px;
+    padding: 2px 6px;
+    border-radius: 8px;
+    cursor: pointer;
+}
+
+.mt-unused-at:hover,
+.mt-unused-at.mt-cur {
+    background: var(--mt-accent-soft);
+}
+
+.mt-unused-at.mt-cur {
+    box-shadow: inset 0 0 0 1px var(--mt-accent-strong);
+}
+
+.mt-unused-at.mt-off {
+    color: var(--mt-text-soft);
 }
 
 /* comment translation */

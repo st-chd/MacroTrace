@@ -4,6 +4,7 @@ import { simulate } from './simulate.js';
 import { applyPalette, themePalette } from './theme.js';
 import { findComments, partUnits, pickedProfile, profiles, rememberProfile, resultSpans, sendTexts, translateTexts, unitParts } from './translate.js';
 import { clearMarks, markText, searchRow } from './find.js';
+import { scanText, unusedVars } from './unused.js';
 
 export const FOLD_KEY = 'macrotrace-path-folded';
 const narrow = () => window.matchMedia('(max-width: 800px)').matches;
@@ -188,7 +189,7 @@ function renderSource(doc, titleFor, tr) {
                     ? `mt-src-hit${isRead(ev) ? ' mt-src-read' : ''}`
                     : (ev ? 'mt-src-hit mt-unknown' : (node.syntax ? 'mt-src-syntax' : 'mt-src-skip'));
             const title = ev ? titleFor(ev) : '';
-            const attrs = `${ev?.n != null ? ` data-ev="${ev.n}"` : ''}${title ? ` title="${esc(title)}"` : ''}`;
+            const attrs = ` data-at="${node.start}"${ev?.n != null ? ` data-ev="${ev.n}"` : ''}${title ? ` title="${esc(title)}"` : ''}`;
             html += `<span class="${cls}"${attrs}>${walk(node.start, node.end + 1, inner)}</span>`;
             cur = node.end + 1;
             i = j;
@@ -198,6 +199,39 @@ function renderSource(doc, titleFor, tr) {
     return walk(0, text.length, nodes);
 }
 
+/** A prompt that is off, as typed; only the variables it writes get a place to jump to. */
+function offSource(text) {
+    let html = '';
+    let cur = 0;
+    for (const x of scanText(text).filter(v => v.write).sort((a, b) => a.start - b.start)) {
+        if (x.start < cur) continue;
+        html += esc(text.slice(cur, x.start)) + `<span data-at="${x.start}">${esc(text.slice(x.start, x.end + 1))}</span>`;
+        cur = x.end + 1;
+    }
+    return html + esc(text.slice(cur));
+}
+
+/** Variables the preset writes and never reads, each with the cards that write it. */
+function showUnused(root) {
+    const state = root.mtState;
+    const list = state.unused ?? [];
+    const open = state.unusedOpen && list.length > 0;
+    const chip = root.querySelector('.mt-unused');
+    const box = root.querySelector('.mt-unused-list');
+    chip.hidden = !list.length;
+    chip.querySelector('.mt-unused-n').textContent = String(list.length);
+    chip.classList.toggle('mt-on', open);
+    box.hidden = !open;
+    box.replaceChildren(...list.map((v, i) => el(`
+        <div class="mt-unused-var">
+            <div class="mt-unused-name">${esc(v.name)}<span class="mt-unused-scope">${v.scope === 'global' ? '전역 변수' : '채팅 변수'}</span></div>
+            ${v.places.map((p, j) => `
+            <div class="mt-unused-at${p.card.enabled ? '' : ' mt-off'}" data-i="${i}" data-j="${j}">
+                <span class="mt-n">${p.card.n}</span><span>${esc(p.card.name)}</span>
+            </div>`).join('')}
+        </div>`)));
+}
+
 function renderCards(result, titleFor, tr, closed) {
     const box = el('<div class="mt-cards"></div>');
     for (const card of result.cards) {
@@ -205,9 +239,9 @@ function renderCards(result, titleFor, tr, closed) {
         const body = card.docs.length
             ? card.docs.map(doc => {
                 const cap = doc.source?.key === `prompt.${card.id}` ? '' : `<div class="mt-cap">${esc(doc.source?.label ?? '')}</div>`;
-                return `${cap}<div class="mt-src">${renderSource(doc, titleFor, tr)}</div>`;
+                return `${cap}<div class="mt-src" data-doc="${doc.id}">${renderSource(doc, titleFor, tr)}</div>`;
             }).join('')
-            : (card.content ? `<div class="mt-src">${esc(card.content)}</div>` : '');
+            : (card.content ? `<div class="mt-src">${offSource(card.content)}</div>` : '');
         box.append(el(`
             <div class="mt-card${card.enabled ? '' : ' mt-off'}${body && closed.has(card.id) ? ' mt-closed' : ''}" data-card="${esc(card.id)}">
                 <div class="mt-card-head${body ? ' mt-foldable' : ''}">
@@ -295,6 +329,8 @@ function render(root, name) {
     path.replaceChildren();
     path.hidden = true;
     state.result = null;
+    state.unused = [];
+    showUnused(root);
 
     const preset = loadPreset(name);
     if (!preset) {
@@ -422,6 +458,25 @@ function render(root, name) {
         trail = null;
         showPath('', []);
     };
+
+    // a place in the unused-variable list: the write itself, or its card when it cannot be pointed at
+    state.goPlace = (p) => {
+        const card = cardEl(p.card.id);
+        if (!card) return;
+        const box = p.doc ? card.querySelector(`.mt-src[data-doc="${p.doc.id}"]`) : card.querySelector('.mt-src');
+        const target = (p.start != null ? box?.querySelector(`[data-at="${p.start}"]`) : null) ?? (p.ev ? macroEl(p.ev) : null) ?? card;
+        clearPath();
+        pick(target);
+        cardsBox.querySelectorAll('.mt-now').forEach(x => x.classList.remove('mt-now'));
+        target.classList.add('mt-now');
+        go(target);
+    };
+    try {
+        state.unused = unusedVars(result);
+    } catch (error) {
+        console.error('[MacroTrace]', error);
+    }
+    showUnused(root);
 
     msgs.addEventListener('click', (e) => {
         // the request lives with the popup's other translation code
@@ -628,12 +683,14 @@ export async function openTracePopup() {
                     <h4>
                         <i class="fa-solid fa-table-cells-large"></i><span class="mt-h-label">프롬프트</span>
                         <span class="mt-h-tools">
+                            <span class="mt-unused" hidden>안 쓰는 변수 <span class="mt-unused-n"></span></span>
                             <span class="mt-fold-all" data-fold="open">전체 열기</span>
                             <span class="mt-fold-all" data-fold="close">전체 접기</span>
                         </span>
                     </h4>
                     <div class="mt-stick">
                         ${searchBar()}
+                        <div class="mt-unused-list" hidden></div>
                         <div class="mt-path" hidden></div>
                     </div>
                     <div class="mt-cards-box"></div>
@@ -658,7 +715,7 @@ export async function openTracePopup() {
         </div>`);
     const palette = themePalette();
     applyPalette(root, palette);
-    root.mtState = { result: null, tr: null, trOut: null, view: 'source', closed: new Set(), closedMsgs: new Set(), retrying: new Set(), findCards: null, findPreview: null };
+    root.mtState = { result: null, tr: null, trOut: null, view: 'source', closed: new Set(), closedMsgs: new Set(), retrying: new Set(), findCards: null, findPreview: null, unused: [], unusedOpen: false, goPlace: null };
     root.mtSearch = {
         cards: searchRow(root.querySelector('.mt-col-cards .mt-search'), () => root.mtState.findCards ?? (() => [])),
         preview: searchRow(root.querySelector('.mt-col-preview .mt-search'), () => root.mtState.findPreview ?? (() => [])),
@@ -683,6 +740,19 @@ export async function openTracePopup() {
         rerun();
     });
     root.querySelector('.mt-rerun').addEventListener('click', rerun);
+    // the list stays open while its places are visited; the button closes it
+    root.querySelector('.mt-unused').addEventListener('click', () => {
+        root.mtState.unusedOpen = !root.mtState.unusedOpen;
+        showUnused(root);
+    });
+    root.querySelector('.mt-unused-list').addEventListener('click', (e) => {
+        const row = e.target.closest('.mt-unused-at');
+        const place = row ? root.mtState.unused[Number(row.dataset.i)]?.places[Number(row.dataset.j)] : null;
+        if (!place) return;
+        root.querySelectorAll('.mt-unused-at.mt-cur').forEach(x => x.classList.remove('mt-cur'));
+        row.classList.add('mt-cur');
+        root.mtState.goPlace?.(place);
+    });
     root.querySelectorAll('.mt-tab').forEach(t => t.addEventListener('click', () => showTab(root, t.dataset.tab)));
     root.querySelectorAll('.mt-col-cards .mt-fold-all').forEach(b => b.addEventListener('click', () => {
         const close = b.dataset.fold === 'close';
