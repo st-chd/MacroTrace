@@ -36,6 +36,13 @@
             "content": "{{setvar::이름3::{{getvar::이름}}}}{{if {{.mood == calm}}}}\n{{if {{.trust >= 50}}}}\n{{char}} speaks calmly and lets a little warmth show when {{user}} is honest.\n{{else}}\n{{char}} speaks calmly but keeps answers short and avoids personal topics.\n{{/if}}\n{{else}}\n{{char}} speaks roughly, in clipped sentences.\n{{/if}}\n{{if !{{getvar::secret}}}}{{char}} has not revealed the secret yet: hint at it, never state it.{{/if}}"
         },
         {
+            "identifier": "mt-notes",
+            "name": "메모",
+            "system_prompt": false,
+            "role": "system",
+            "content": "{{// Notes for this turn.}}{{trim}}\n{{// The secret stays empty while 예비 규칙 is off.}}\n{{getvar::secret}}\nNarration: {{getvar::style}}\nCondition: {{getvar::condition}}"
+        },
+        {
             "identifier": "mt-spare",
             "name": "예비 규칙",
             "system_prompt": false,
@@ -171,6 +178,10 @@
                 },
                 {
                     "identifier": "mt-cond",
+                    "enabled": true
+                },
+                {
+                    "identifier": "mt-notes",
                     "enabled": true
                 },
                 {

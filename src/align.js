@@ -41,6 +41,29 @@ function setSpan(it, start, end) {
 }
 
 /**
+ * ST removes the newlines around {{trim}} in the finished text, so the removal reaches past
+ * empty results (comments, unset variables) into the next text or value. Mirror that here.
+ */
+function trimAround(items, lits, i) {
+    for (let j = i + 1; j <= items.length; j++) {
+        lits[j] = lits[j].replace(/^(?:\r?\n)*/, '');
+        if (lits[j] || j === items.length) break;
+        const it = items[j];
+        if (it.value == null || it.isTrim) break;
+        it.value = it.value.replace(/^(?:\r?\n)*/, '');
+        if (it.value) break;
+    }
+    for (let j = i; j >= 0; j--) {
+        lits[j] = lits[j].replace(/(?:\r?\n)*$/, '');
+        if (lits[j] || j === 0) break;
+        const it = items[j - 1];
+        if (it.value == null || it.isTrim) break;
+        it.value = it.value.replace(/(?:\r?\n)*$/, '');
+        if (it.value) break;
+    }
+}
+
+/**
  * Finds where each top-level macro's result sits in the doc's output, by walking the
  * plain text between macros. Stops quietly at the first place the texts disagree.
  */
@@ -56,7 +79,8 @@ export function alignDoc(doc) {
 
     const items = doc.items.map((item) => {
         const ev = tops.get(item.start) ?? null;
-        const isTrim = !item.isVar && item.name?.toLowerCase() === 'trim';
+        // only the bare {{trim}} is removed afterwards; {{trim}}…{{/trim}} leaves its content
+        const isTrim = !item.isVar && !item.scoped && item.name?.toLowerCase() === 'trim';
         let value = null;
         if (item.keepRaw) value = text.slice(item.start, item.end + 1);
         else if (isTrim) value = '';
@@ -72,11 +96,7 @@ export function alignDoc(doc) {
         prev = it.item.end + 1;
     }
     lits.push(text.slice(prev));
-    items.forEach((it, i) => {
-        if (!it.isTrim) return;
-        lits[i] = lits[i].replace(/(?:\r?\n)*$/, '');
-        lits[i + 1] = lits[i + 1].replace(/^(?:\r?\n)*/, '');
-    });
+    items.forEach((it, i) => { if (it.isTrim) trimAround(items, lits, i); });
 
     const unescape = s => s.replace(/\\([{}])/g, '$1');
     let cur = 0;
